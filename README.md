@@ -57,3 +57,9 @@ snakemake --cores 12 --configfile L_pneumophila_config.yaml --use-conda --nolock
 ```
 
 On macOS, build everything up to the PRG with `--until make_prg`, then run the final `build_pandora_index` step on Linux (or set `pandora_path` to a Pandora binary that runs on your machine).
+
+### Troubleshooting the conda environments
+
+* `envs/bakta.yaml` pins `pyhmmer<0.11`. `bakta` 1.10.1 accepts any `pyhmmer>=0.10.15`, but from 0.11 `pyhmmer` returns hit names as `str` and Bakta crashes after CDS prediction with `AttributeError: 'str' object has no attribute 'decode'`. Remove the pin only after upgrading Bakta.
+* `envs/poppunk.yaml` pins `libcxx<19`. On macOS, the newest `libcxx` is missing a symbol that `lerc` (used by Pillow, which PopPUNK imports through matplotlib) needs, so `poppunk_assign` fails with `Symbol not found: __ZNKSt3__120__vector_base_commonILb1EE20__throw_length_errorEv`.
+* Snakemake 7 creates the environment folder before calling the conda frontend. `mamba` 2.x refuses a folder that already exists and exits with code 1 and no message (`Could not create conda environment ... Output:` is empty). Use `--conda-frontend conda` with a current conda such as [Miniforge](https://github.com/conda-forge/miniforge). Old conda (4.10) and mamba (0.15) cannot solve or download these environments.
