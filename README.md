@@ -35,3 +35,25 @@ You will need to add various files and databases to the subdirectories in `data`
 
 To run the pipeline on your local machine use:
 `snakemake --cores <NUMBER OF CPUs> --configfile E_coli_config.yaml --nolock --rerun-incomplete --use-conda`
+
+## Genotyping core genes and rRNA genes (e.g. *Legionella pneumophila*)
+
+By default the pipeline only adds acquired AMR genes to the panRG. For species where resistance is caused by point mutations in core genes, you can add extra genes of interest through the config file (see `L_pneumophila_config.yaml`):
+
+* `target_genes_fasta`: a FASTA of reference alleles of protein-coding genes to genotype (e.g. *gyrA*, *parC*), with a TSV of the same basename in the same format as `data/reference_genes/ariba_downloads/ncbi.tsv` (the first column is the FASTA header and the last column is the description Amira reports). The alleles from all reference assemblies are kept in the panRG for these genes.
+* `noncoding_targets`: a mapping of gene name to a FASTA of reference alleles for non-coding genes (e.g. 23S rRNA). Panaroo only clusters CDSs, so these are added to the panRG directly. An optional TSV with the same basename gives their descriptions.
+* `pandora_path`: the path to the Pandora v0.12.0 binary. The precompiled binary only runs on Linux.
+
+### Running locally
+
+Bakta, Panaroo and PopPUNK are installed automatically by snakemake from `envs/` when `--use-conda` is given. The main environment needs snakemake, make_prg and MAFFT:
+
+```
+conda create -y -n amira_panRG_pipeline -c conda-forge -c bioconda python=3.9 mafft
+conda activate amira_panRG_pipeline && pip install poetry && poetry install
+# download the light Bakta database (~1.4 GB) to data/bakta_db/db-light
+conda env create -n bakta -f envs/bakta.yaml && conda run -n bakta bakta_db download --output data/bakta_db --type light
+snakemake --cores 12 --configfile L_pneumophila_config.yaml --use-conda --nolock --rerun-incomplete
+```
+
+On macOS, build everything up to the PRG with `--until make_prg`, then run the final `build_pandora_index` step on Linux (or set `pandora_path` to a Pandora binary that runs on your machine).

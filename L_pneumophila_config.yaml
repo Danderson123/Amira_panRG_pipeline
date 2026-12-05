@@ -1,0 +1,20 @@
+training_assembly_directory: data/reference_assemblies/L_pneumophila
+testing_assembly_directory: data/test_assemblies
+output_directory: Legionella_pneumophila_panRG
+threads: 12
+skip_poppunk: False
+poppunk_db_path: data/poppunk_databases/Legionella_pneumophila_v1_refs
+plasmid_genes_path: data/reference_genes/mob_suite_genes.fasta
+bakta_db_path: data/bakta_db/db-light
+ariba_path: software/ariba.simg
+# path to the pandora v0.12.0 binary (the precompiled binary only runs on Linux)
+pandora_path: software/pandora-linux-precompiled-v0.12.0-alpha.0
+# core genes with resistance mutations to genotype (wild-type alleles from Philadelphia-1, NC_002942.5)
+target_genes_fasta: data/reference_genes/L_pneumophila/target_genes.fa
+# non-coding genes to genotype, added to the panRG directly (gene name: FASTA of reference alleles)
+noncoding_targets:
+    rrl: data/reference_genes/L_pneumophila/23S_rRNA.fa
+panaroo:
+    identity: 0.8
+    len_dif_percent: 0
+    length_outlier_support_proportion: 0.1

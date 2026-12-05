@@ -166,3 +166,7 @@ cython_debug/
 
 data/bakta_db/*
 Escherichia_coli_panRG
+# local data and outputs
+data/reference_assemblies/L_pneumophila/
+data/poppunk_databases/
+Legionella_pneumophila_panRG/
