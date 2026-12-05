@@ -17,6 +17,37 @@ input_files = train_files + test_files
 # specify the output directory
 output_dir = config["output_directory"]
 
+# optional: extra protein-coding genes to genotype (e.g. core genes with resistance mutations).
+# a FASTA of reference alleles plus a TSV with the same basename in the ariba/ncbi.tsv format.
+target_genes_fasta = config.get("target_genes_fasta", None)
+# optional: non-coding genes (e.g. 23S rRNA) to genotype. Panaroo only clusters CDSs, so these
+# are added to the panRG directly. FASTA of reference alleles plus an optional TSV with the same basename.
+noncoding_targets = config.get("noncoding_targets", {})
+# paths to the binaries
+pandora_path = config.get("pandora_path", "software/pandora-linux-precompiled-v0.12.0-alpha.0")
+
+def clean_gene_name(gene):
+    chars_to_remove = set([".", "|", "(", ")", "-", "*", "+", "#", ":", "=", "/", ",","'"])
+    return "".join(char for char in gene if char not in chars_to_remove)
+
+def read_fasta_ids(fasta_file):
+    return [sequence.id for sequence in pyfastaq.sequences.file_reader(fasta_file)]
+
+def read_calls_tsv(fasta_file):
+    calls = {}
+    tsv = os.path.splitext(fasta_file)[0] + ".tsv"
+    if os.path.exists(tsv):
+        with open(tsv) as i:
+            for row in i.read().split("\n"):
+                if row.strip() != "":
+                    calls[row.split("\t")[0]] = row.split("\t")[5]
+    return calls
+
+# cleaned names of the protein-coding targets; all alleles of their clusters are kept in the panRG
+target_gene_names = set()
+if target_genes_fasta:
+    target_gene_names = set(clean_gene_name(g) for g in read_fasta_ids(target_genes_fasta))
+
 rule all:
     input:
         os.path.join(output_dir, "AMR_supplemented_panRG.k15.w5.panidx.zip"),
@@ -57,12 +88,12 @@ rule run_poppunk:
     threads: config["threads"]
     resources:
         mem_mb=lambda wildcards, attempt: 30000 * attempt
-    #conda:
-    #    "envs/poppunk.yaml"
+    conda:
+        "envs/poppunk.yaml"
     shell:
         """
         if [ {params.skip_poppunk} != "True" ] && [ {params.skip_poppunk} != True ]; then
-            singularity run poppunk.img poppunk_assign --run-qc --serial --max-zero-dist 1 --serial --write-references --max-merge 0 --db {params.poppunk_database} --query {input} --output {output} --threads {threads}
+            poppunk_assign --run-qc --serial --max-zero-dist 1 --write-references --max-merge 0 --db {params.poppunk_database} --query {input} --output {output} --threads {threads}
         else
             mkdir -p {output}
         fi
@@ -101,6 +132,8 @@ checkpoint subsample_by_poppunk_cluster:
             for row in content:
                 tab_split = row.split("\t")
                 sample_paths[tab_split[0].replace(".", "_")] = tab_split[1]
+            # normalise the taxon names so they match the sample names regardless of how PopPUNK formats them
+            cluster_assignments["Taxon"] = cluster_assignments["Taxon"].astype(str).str.replace("_query", "", regex=False).str.replace(".", "_", regex=False)
             # select 1 sample per poppunk cluster
             cluster_assignments = cluster_assignments[cluster_assignments['Taxon'].isin(sample_paths)]
             # get a list of the unique clusters
@@ -152,6 +185,9 @@ rule make_AMR_gff:
                 #shell(f"singularity run {params.ariba_path} getref {database} {db_output}")
                 shell(f"cp data/reference_genes/ariba_downloads/* {os.path.dirname(db_output)}")
                 fasta_files.append(db_output + ".fa")
+            # add any species-specific protein-coding target genes
+            if target_genes_fasta:
+                fasta_files.append(target_genes_fasta)
             # cat all the reference AMR alleles
             all_alleles = []
             all_headers = []
@@ -185,6 +221,9 @@ rule make_AMR_gff:
                 o.write("\n".join(all_alleles))
             with open(os.path.join(output_dir, "AMR_headers.txt"), "w") as o:
                 o.write("\n".join(all_headers))
+            # add the descriptions of any non-coding targets (their sequences are added to the panRG later)
+            for rna_fasta in noncoding_targets.values():
+                amr_calls.update(read_calls_tsv(rna_fasta))
             with open(os.path.join(output_dir, "AMR_calls.json"), "w") as o:
                 o.write(json.dumps(amr_calls))
         # convert the FASTA to a GFF
@@ -211,12 +250,10 @@ rule run_bakta:
     threads: 1
     resources:
         mem_mb=lambda wildcards, attempt: 20000 * attempt, threads=1
-    #conda:
-    #    "envs/bakta.yaml"
+    conda:
+        "envs/bakta.yaml"
     shell:
-        "singularity run /hps/nobackup/iqbal/dander/Amira_panRG_pipeline_test/software/bakta.img bakta --skip-trna --skip-tmrna --skip-rrna --skip-ncrna --skip-crispr --skip-plot --skip-sorf --skip-pseudo --skip-ncrna-region  --db {params.bakta_db} --threads {threads} --output {output} {input}"    #run:
-    #    infile = os.path.join("/hps/nobackup/iqbal/dander/amira_panRG_pipeline/Escherichia_coli_panRG_plasmid_genes/bakta_annotated_assemblies", os.path.basename(output[0]))
-    #    shell(f"mkdir -p {output} && cp -R {infile}/* {output}")
+        "bakta --skip-trna --skip-tmrna --skip-rrna --skip-ncrna --skip-crispr --skip-plot --skip-sorf --skip-pseudo --skip-ncrna-region --db {params.bakta_db} --threads {threads} --output {output} {input}"
 
 def get_samples():
     # This function should return a list of all samples that are processed by 'run_bakta'
@@ -319,10 +356,10 @@ rule run_panaroo:
     threads: config["threads"]
     resources:
 	    mem_mb=lambda wildcards, attempt: 40000 * attempt, threads=config["threads"]
-    #conda:
-    #    "envs/panaroo.yaml"
+    conda:
+        "envs/panaroo.yaml"
     shell:
-        "singularity run /hps/nobackup/iqbal/dander/Amira_panRG_pipeline_test/software/panaroo.img panaroo --clean-mode sensitive --refind-mode off --remove-invalid-genes -c {params.identity} --len_dif_percent {params.len_dif_percent} --length_outlier_support_proportion {params.length_outlier_support_proportion} --merge_paralogs -i {input} -o {output} --threads {threads}"
+        "panaroo --clean-mode sensitive --refind-mode off --remove-invalid-genes -c {params.identity} --len_dif_percent {params.len_dif_percent} --length_outlier_support_proportion {params.length_outlier_support_proportion} --merge_paralogs -i {input} -o {output} --threads {threads}"
 
 rule get_panaroo_alignments:
     input:
@@ -330,19 +367,12 @@ rule get_panaroo_alignments:
     output:
         touch(os.path.join(output_dir, "panaroo_alignments.done"))
     threads: config["threads"]
-    #conda:
-    #    "envs/panaroo.yaml"
+    conda:
+        "envs/panaroo.yaml"
     resources:
 	    mem_mb=lambda wildcards, attempt: 40000 * attempt, threads=config["threads"], runtime=7200
-    run:
-        outdir = "/hps/nobackup/iqbal/dander/Amira_panRG_pipeline_test/metagenome_panRG_thesis/panaroo_output/aligned_gene_sequences"
-        if not os.path.exists(outdir):
-            os.mkdir(outdir)
-        for f in tqdm(glob.glob("/hps/nobackup/iqbal/dander/Amira_panRG_pipeline_test/metagenome_panRG_thesis/panaroo_output/failed_aligned_gene_sequences/*")):
-            command = f"cp {f} {outdir}"
-            shell(command)
-    #shell:
-    #    "singularity run /hps/nobackup/iqbal/dander/Amira_panRG_pipeline_test/software/panaroo.img panaroo-msa -o {input} -a pan --aligner mafft -t {threads}"
+    shell:
+        "panaroo-msa -o {input} -a pan --aligner mafft -t {threads}"
 
 checkpoint qc_panaroo_alignments:
     input:
@@ -413,7 +443,7 @@ checkpoint qc_panaroo_alignments:
                 if cluster_id in transposase_genes:
                     continue
                 if len(sequence.seq) % 3 == 0 and "*" not in sequence.translate()[:-1]:
-                    if ("AMR_alleles" not in sequence.id or "plasmid_alleles" not in sequence.id):
+                    if ("AMR_alleles" not in sequence.id and "plasmid_alleles" not in sequence.id):
                         if not len(sequence.seq) > 399:
                             continue
                     alleles[a].append(f">{sequence.id}\n{sequence.seq}")
@@ -456,6 +486,9 @@ checkpoint qc_panaroo_alignments:
             contains_AMR = False
             if a in amr_allele_file_mapping:
                 contains_AMR = True
+                # keep the alleles from all samples for core target genes so the panRG captures their diversity
+                if any(n in target_gene_names for n in amr_allele_file_mapping[a]):
+                    contains_AMR = False
             # Process each sequence
             modified_sequences = []
             for sequence in reader:
@@ -477,6 +510,17 @@ checkpoint qc_panaroo_alignments:
             o.write("\n".join(junk_alleles))
         with open(os.path.join(os.path.dirname(input_dir), "test_sample_gene_annotations.fasta"), "w") as o:
             o.write("\n".join(test_annotations))
+        # add the non-coding targets (e.g. 23S rRNA) directly as genes of interest
+        for rna_gene, rna_fasta in noncoding_targets.items():
+            rna_out = os.path.join(output[0], f"{rna_gene}.fasta")
+            rna_sequences = []
+            rna_names = []
+            for n, sequence in enumerate(pyfastaq.sequences.file_reader(rna_fasta)):
+                rna_sequences.append(f">AMR_alleles;{rna_gene}_{n}\n{str(sequence.seq).upper()}")
+                rna_names.append(clean_gene(sequence.id))
+            with open(rna_out, "w") as o:
+                o.write("\n".join(rna_sequences))
+            amr_allele_file_mapping[rna_out] = rna_names
         import json
         with open(os.path.join(os.path.dirname(input_dir), "AMR_allele_to_Panaroo_COG_mapping.json"), "w") as o:
             o.write(json.dumps(amr_allele_file_mapping))
@@ -517,7 +561,7 @@ rule make_prg:
     run:
         input_dir = os.path.dirname(input[0])
         prefix = output[0].replace(".prg.fa", "")
-        shell("make_prg from_msa -F -i {input_dir} --output-prefix {prefix} --threads 32")
+        shell("make_prg from_msa -F -i {input_dir} --output-prefix {prefix} --threads {threads}")
 
 rule build_pandora_index:
     input:
@@ -528,11 +572,11 @@ rule build_pandora_index:
     resources:
         mem_mb=lambda wildcards, attempt: 60000 * attempt, threads=16, runtime=15000
     params:
-        pandora="software/pandora-linux-precompiled-v0.12.0-alpha.0",
+        pandora=pandora_path,
         kmer_size=15,
         window_size=5
     shell:
-        "{params.pandora} index -w {params.window_size} -k {params.kmer_size} -t 32 -o {output} {input.prg}"
+        "{params.pandora} index -w {params.window_size} -k {params.kmer_size} -t {threads} -o {output} {input.prg}"
 
 rule make_processed_amr_headers:
     input:
@@ -593,13 +637,19 @@ rule make_processed_amr_fasta:
         with open(os.path.join(os.path.dirname(input.amr_headers[0]), "panaroo_output/AMR_allele_to_Panaroo_COG_mapping.json")) as i:
             amr_mapping = json.load(i)
         # import the reference alleles
-        reader = pyfastaq.sequences.file_reader(os.path.join(os.path.basename(output_dir), "AMR_alleles.fa"))
+        reader = pyfastaq.sequences.file_reader(os.path.join(output_dir, "AMR_alleles.fa"))
         # Process each sequence
         ref_alleles = {}
         for sequence in reader:
             cleaned_name = list(clean_gene_list([sequence.id]))[0]
             assert cleaned_name not in ref_alleles
             ref_alleles[cleaned_name] = {"identifier": sequence.id, "sequence": str(sequence.seq)}
+        # add the reference alleles of any non-coding targets
+        for rna_fasta in noncoding_targets.values():
+            for sequence in pyfastaq.sequences.file_reader(rna_fasta):
+                cleaned_name = list(clean_gene_list([sequence.id]))[0]
+                assert cleaned_name not in ref_alleles
+                ref_alleles[cleaned_name] = {"identifier": sequence.id, "sequence": str(sequence.seq).upper()}
         # collect the non-ref alleles
         unified_fasta_content = []
         for fasta_file in amr_mapping:
