@@ -5,4 +5,5 @@ channels:
 dependencies:
  - python=3.9.0
  - poppunk=2.6.2
+ - libcxx<19
  
